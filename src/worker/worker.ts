@@ -1,10 +1,11 @@
 import { Worker } from "bullmq";
+import { answer } from "../core/agent.ts";
 import { config, requireConfig } from "../core/config.ts";
 import { migrate, pool, q } from "../core/db.ts";
-import { testAndPublish } from "../core/improve.ts";
-import { seedKb } from "../core/kb.ts";
+import { auditVersion, testAndPublish } from "../core/improve.ts";
+import { liveVersion, seedKb } from "../core/kb.ts";
 import { llm } from "../core/llm.ts";
-import { closeRedis, QUEUE, type Job } from "../core/redis.ts";
+import { cacheRedis, closeRedis, connectCache, QUEUE, type Job } from "../core/redis.ts";
 import { processResume } from "../core/resume.ts";
 
 requireConfig("databaseUrl", "redisUrl");
@@ -43,7 +44,7 @@ const worker = new Worker(QUEUE, async (job) => {
   const d = job.data as any;
   if (job.name === "resume") return processResume(d.resumeId);
   if (job.name === "mood") return mood(d);
-  if (job.name === "kbtest") return testAndPublish(d.gapId);
+  if (job.name === "kbtest") { await testAndPublish(d.gapId); return audit(); }
   if (job.name === "summary") return summary(d);
 }, { connection, concurrency: 6, lockDuration: 60_000 });
 worker.on("failed", async (job, e) => {
@@ -53,4 +54,21 @@ worker.on("failed", async (job, e) => {
 });
 worker.on("error", (e) => console.error("worker:", e.message));
 console.log("worker ready");
+/** Prepares answers to the most common questions, slowly, so real users keep the AI quota. */
+const COMMON = ["What does the AI FDE Accelerator cost?", "When will the Talent Hunt interns be announced?", "When does the AI FDE Accelerator start?", "Who founded Alumnx AI Labs?", "What do the top 2 in the Talent Hunt win?", "What is the Talent Hunt submission deadline?", "How long is the AI FDE Accelerator?", "Where is the Alumnx office?"];
+/** One check of the documents per version. The Redis mark stops a restart from repeating it. */
+async function audit() {
+  const version = await liveVersion(), mark = `loop:audited:${version}`;
+  if (!llm() || !(await cacheRedis.set(mark, "1", "EX", 30 * 86400, "NX").catch(() => null))) return;
+  try { console.log("documents checked, conflicts reported:", (await auditVersion(version)).length); }
+  catch (e: any) { await cacheRedis.del(mark).catch(() => {}); console.error("document check skipped:", e.message); }
+}
+await connectCache();
+if (config.production && llm()) void (async () => {
+  await audit(); // first, because saved answers should already mention known conflicts
+  for (const text of COMMON) {
+    await new Promise((ok) => setTimeout(ok, 9000));
+    await answer({ text }).catch((e) => console.error("warm-up skipped:", e.message));
+  }
+})();
 for (const s of ["SIGTERM", "SIGINT"] as const) process.once(s, async () => { await worker.close(); await closeRedis(); await pool.end(); process.exit(0); });

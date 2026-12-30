@@ -7,12 +7,13 @@ import PDFDocument from "pdfkit";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { z } from "zod";
 import { buildServer, visitor } from "../src/api/server.ts";
-import { answer } from "../src/core/agent.ts";
+import { answer, needsDeepModel } from "../src/core/agent.ts";
 import { config } from "../src/core/config.ts";
 import { migrate, pool, q } from "../src/core/db.ts";
-import { createGap, testAndPublish } from "../src/core/improve.ts";
+import { auditVersion, createGap, testAndPublish } from "../src/core/improve.ts";
 import { createCandidate, liveVersion, publish, search, seedKb } from "../src/core/kb.ts";
-import { LlmUnavailable, Gemini, setLlm, type Llm, type Turn } from "../src/core/llm.ts";
+import { LlmUnavailable, Gemini, setEmbedder, setLlm, type Llm, type Turn } from "../src/core/llm.ts";
+import { couldMatch } from "../src/core/semantic.ts";
 import { cacheRedis, closeRedis, connectCache } from "../src/core/redis.ts";
 import { processResume } from "../src/core/resume.ts";
 
@@ -50,7 +51,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => portal.listen(0, "127.0.0.1", r));
 });
-beforeEach(async () => { setLlm(null); await cacheRedis.flushall(); });
+beforeEach(async () => { setLlm(null); setEmbedder(null); await cacheRedis.flushall(); });
 afterAll(async () => { await app.close(); portal.close(); await closeRedis(); await pool.end(); });
 
 it("finds the best section first when people use everyday words", async () => {
@@ -75,13 +76,60 @@ it("answers a repeat question from the cache", async () => {
   const n = m.steps, b = await answer({ text: "what does the standard plan cost" });
   expect(b.meta.cached).toBe(true); expect(m.steps).toBe(n);
 });
+it("answers in one model call, with the documents first and the user part last in the prompt", async () => {
+  let seen: any; const ai = script(() => ({ text: "The Standard plan costs ₹20,060 [kb-our-programs-and-curriculum]." })), run = ai.stream;
+  ai.stream = async (o: any) => { seen = o; return run(o); };
+  setLlm(ai);
+  const r = await answer({ text: "What is the Standard plan fee?", sandbox: true });
+  expect(ai.steps).toBe(1); expect(r.content).toContain("₹20,060"); expect(r.meta.sources).toHaveLength(1);
+  expect(seen.system.indexOf("</documents>")).toBeLessThan(seen.system.lastIndexOf("Today is"));
+  expect(seen.system).toContain("[kb-our-programs-and-curriculum]"); // found before the call, so no second call is needed
+});
+it("semantic cache: same meaning is reused, a different plan is not, and a new version starts empty", async () => {
+  const known = new Set(["standard", "placement", "accelerator", "fee", "refund"]);
+  expect(couldMatch("what is the accelerator fee", "how much does the accelerator cost", known)).toBe(true);
+  for (const other of ["what is the placement accelerator fee", "when does the accelerator start", "what is the accelerator refund fee", "accelerator ki fee kitni hai"]) expect(couldMatch("what is the accelerator fee", other, known), other).toBe(false);
+  let embeds = 0; setEmbedder(async () => { embeds++; return [1, 0, 0]; });
+  const ai = script(() => ({ text: "The Standard plan costs ₹20,060 [kb-our-programs-and-curriculum]." })); setLlm(ai);
+  await answer({ text: "What is the fee for the Standard Accelerator plan?" });
+  await expect.poll(() => embeds).toBe(1); await new Promise((ok) => setTimeout(ok, 50));
+  const again = await answer({ text: "How much does the Standard Accelerator plan cost?" });
+  expect(again.meta.cached).toBe(true); expect(again.meta.similar).toContain("fee"); expect(ai.steps).toBe(1);
+  await answer({ text: "What is the fee for the Placement Support Accelerator plan?" });
+  expect(ai.steps).toBe(2);
+});
+it("uses the bigger model only for comparing and planning, and stops at the time budget", async () => {
+  expect(needsDeepModel("Compare the Standard and Placement plans")).toBe(true); expect(needsDeepModel("What is the Standard plan fee?")).toBe(false);
+  const old = config.answerBudgetMs; config.answerBudgetMs = 400;
+  try {
+    setLlm({ stream: (o: any) => new Promise((_, no) => { o.onText("The Standard plan costs ₹20,060 [kb-our-programs-and-curriculum]. And then"); o.signal.addEventListener("abort", () => no(new DOMException("x", "AbortError"))); }), json: async () => { throw new LlmUnavailable("x"); } } as any);
+    const t = Date.now(), r = await answer({ text: "Compare the Standard plan fee" });
+    expect(Date.now() - t).toBeLessThan(1500); expect(r.meta.cutShort).toBe(true); expect(r.content).toContain("₹20,060"); expect(r.content).not.toContain("And then");
+  } finally { config.answerBudgetMs = old; }
+});
+it("the document check reports only proven conflicts, and later replies link to them", async () => {
+  const v = await liveVersion(), base = { question: "When are interns announced?", topic: "Results" };
+  setLlm({ ...script(() => ({ text: "The Knowledge Base says 6 January and the participant guide says 7 January." })), json: async () => ({ conflicts: [
+    { ...base, kb_quote: OLD, evidence_quote: "The top 2 are announced as interns on 7 January 2027", corrected_text: NEW },
+    { ...base, kb_quote: "Generative AI & LLM Foundations Jan 18 – Jan 22, 2027", evidence_quote: "The top 2 are announced as interns on 7 January 2027", corrected_text: "It starts on 7 January." }] }) } as any);
+  const ids = await auditVersion(v);
+  expect(ids).toHaveLength(1);
+  expect((await answer({ text: "When are the winning interns announced?" })).meta.gap).toBe(ids[0]);
+  await q("DELETE FROM gaps WHERE id=$1", [ids[0]]);
+});
+it("reports a missing fact even when the model forgets to", async () => {
+  setLlm(script(() => ({ text: "I don't have that information. You can ask the team." })));
+  const r = await answer({ text: "What is the hostel curfew timing?" });
+  expect(r.meta.unknown).toBe(true); expect((await q("SELECT kind FROM gaps WHERE id=$1", [r.meta.gap]))[0].kind).toBe("missing");
+  await q("DELETE FROM gaps WHERE id=$1", [r.meta.gap]);
+});
 it("falls back to passages when Gemini is down", async () => {
   setLlm({ stream: async () => { throw new LlmUnavailable("503"); }, json: async () => { throw new LlmUnavailable("503"); } });
   const a = await answer({ text: "Who founded Alumnx AI Labs?" });
   expect(a.meta.mode).toBe("passages"); expect(a.content).toContain("unavailable");
 });
 it("moves to a backup model quickly, and gives up soon when every model hangs", async () => {
-  const limits = { hedge: 30, first: 80, noMoreAfter: 90 }, tried: string[] = [];
+  const limits = { hedge: 30, hedgeDeep: 30, third: 30, first: 80, noMoreAfter: 90 }, tried: string[] = [];
   const fake = (works: (m: string) => boolean) => ({ models: { generateContentStream: (o: any) => { tried.push(o.model); return works(o.model)
     ? Promise.resolve((async function* () { yield { candidates: [{ content: { parts: [{ text: "Hello." }] } }] }; })())
     : new Promise((_, no) => o.config.abortSignal.addEventListener("abort", () => no(new DOMException("stopped", "AbortError")))); } } }) as any;
@@ -110,6 +158,9 @@ it("repairs a slightly wrong quote with the real sentence, and refuses conflicts
   expect(g.old_text).toBe(OLD); expect(g.new_text).toBe(NEW); expect(g.evidence).toContain("7 January");
   await q("DELETE FROM gaps WHERE id=$1", [again]);
   const evidenceQuote = "The top 2 are announced as interns on 7 January 2027";
+  const start = await createGap({ kind: "conflict", topic: "Start", question: "When does the hunt start?", kbQuote: "28 Dec 2026 hunt starts, 8 PM IST", evidenceQuote: "Tuesday, 29 December 2026, 11:00 AM IST", corrected: "29 Dec 2026 hunt starts, 11:00 AM IST" }, v);
+  expect((await q("SELECT evidence FROM gaps WHERE id=$1", [start]))[0].evidence).toContain("Starts | Tuesday"); // the row label proves the subject
+  await q("DELETE FROM gaps WHERE id=$1", [start]);
   expect(await createGap({ kind: "conflict", topic: "c", question: "Invented", kbQuote: "Interns receive a free laptop and a car", evidenceQuote, corrected: "Interns receive a car." }, v)).toBeNull();
   // Two programs with different dates are not a conflict.
   expect(await createGap({ kind: "conflict", topic: "d", question: "Start?", kbQuote: "Generative AI & LLM Foundations Jan 18 – Jan 22, 2027", evidenceQuote, corrected: "The Accelerator starts on 7 January 2027." }, v)).toBeNull();

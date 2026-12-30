@@ -9,9 +9,12 @@ export const config = {
   adminPassword: env("ADMIN_PASSWORD"),
   geminiKey: env("GEMINI_API_KEY"),
   mcpUrl: env("ALUMNX_MCP_URL"),
-  chatModel: env("CHAT_MODEL", "gemini-3.5-flash-lite"),
+  chatModel: env("CHAT_MODEL", "gemini-3.1-flash-lite"), // quick questions
+  deepModel: env("DEEP_MODEL", "gemini-3.8-flash"), // comparisons and plans
   lightModel: env("LIGHT_MODEL", "gemini-3.5-flash-lite"),
   backupModels: env("BACKUP_MODELS", "gemini-3.1-flash-lite").split(",").map((m) => m.trim()).filter(Boolean),
+  embedModel: env("EMBED_MODEL", "gemini-embedding-001"),
+  answerBudgetMs: Number(env("ANSWER_BUDGET_MS", "15000")), // the longest a person waits for a whole reply
   port: Number(env("PORT", "8090")),
   production: env("NODE_ENV") === "production",
 };

@@ -41,6 +41,6 @@ export class SentenceBuffer {
 const CITE = /\s*\[((?:kb|guide|added)-[a-z0-9-]+(?:\s*,\s*(?:kb|guide|added)-[a-z0-9-]+)*)\]/g;
 export function takeCitations(s: string) {
   const keys: string[] = [];
-  const text = s.replace(CITE, (_, k: string) => (keys.push(...k.split(",").map((x) => x.trim())), ""));
+  const text = s.replace(CITE, (_, k: string) => (keys.push(...k.split(",").map((x) => x.trim())), "")).replace(/(?:\s*,)+\s*(?=[.!?])/g, "").replace(/([^\s.])[ \t]+(?=[.!?](?:\s|$))/g, "$1");
   return { text, keys };
 }

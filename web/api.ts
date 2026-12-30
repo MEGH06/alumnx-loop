@@ -36,4 +36,4 @@ export async function stream(body: unknown, on: (event: string, data: any) => vo
 }
 export const usd = (n: number) => (n === 0 ? "$0" : n < 0.01 ? `$${n.toFixed(5)}` : `$${n.toFixed(3)}`);
 export const MOOD: Record<string, [string, string]> = { happy: ["😊", "Happy"], neutral: ["😐", "Neutral"], not_happy: ["🙁", "Not happy"] };
-export const STAGE: Record<string, string> = { plan: "Understanding", answer: "Answering", resume_reading: "Reading resume", mood: "Mood and topic", kb_test: "Knowledge Base tests", handoff_summary: "Team summary" };
+export const STAGE: Record<string, string> = { plan: "Understanding", answer: "Answering", resume_reading: "Reading resume", mood: "Mood and topic", kb_test: "Knowledge Base tests", kb_audit: "Checking documents", handoff_summary: "Team summary" };

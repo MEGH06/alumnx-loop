@@ -65,6 +65,8 @@ const SYNONYMS: Record<string, string[]> = {
 const STOP = new Set("cover covers covered include includes a an the is are was were be been do does did can could will would should i me my you your we our they their it its this that these those of in on at to for from with by and or not what when where who whom which why how much many tell about please give show want know there any if as have has had hai ka ki ke kya kab kitna kitni mujhe batao".split(" "));
 export const terms = (s: string) => [...new Set((s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((t) => t.length > 1 && !STOP.has(t)))];
 
+export const synonym = (w: string) => SYNONYMS[w]?.[0] ?? w;
+
 export type Hit = Section & { rank: number; coverage: number };
 /** Rare words count more than common ones like "AI". A word that appears nowhere counts most,
  *  so a question about something we do not cover gets a low coverage score. */

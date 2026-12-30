@@ -112,9 +112,10 @@ function Bubble({ m, rate, cost }: { m: Msg; rate: (m: Msg, v: string) => void; 
       <div className="text">{m.content}</div>
       {!!meta.sources?.length && <div className="srcs">{meta.sources.map((x: any) => <button key={x.key} aria-expanded={src === x.key} onClick={() => setSrc(src === x.key ? null : x.key)}>{x.origin}: {x.title.split(" > ").pop()}</button>)}</div>}
       {s && <blockquote>{s.quote}</blockquote>}
+      {meta.cutShort && <p className="note">I stopped here to keep the reply quick. Ask again if you want more.</p>}
       {meta.gap && <p className="note">I told the team about this so they can fix it.</p>}
       {!m.live && <div className="foot"><span className="rate" role="group" aria-label="Rate this reply">{Object.entries(MOOD).map(([k, [e, l]]) => <button key={k} title={l} aria-label={l} aria-pressed={m.feedback === k} onClick={() => rate(m, k)}>{e}</button>)}</span>
-        <small>{[meta.cached ? "Saved answer, no AI cost" : tok ? `${tok.toLocaleString("en-IN")} tokens, ${usd(sum)}` : "", meta.totalMs >= 100 ? `${(meta.totalMs / 1000).toFixed(1)} s` : ""].filter(Boolean).join(" · ")}</small></div>}
+        <small>{[meta.cached ? (meta.similar ? `Saved answer to: "${meta.similar}"` : "Saved answer, no AI cost") : tok ? `${tok.toLocaleString("en-IN")} tokens, ${usd(sum)}` : "", meta.totalMs >= 100 ? `${(meta.totalMs / 1000).toFixed(1)} s` : ""].filter(Boolean).join(" · ")}</small></div>}
     </div>
     {!!meta.jobs?.length && <div className="jobs">{meta.jobs.map((j: any) => <Job key={j.id} j={j} />)}{meta.removed > 0 && <p className="muted">{meta.removed} job(s) hidden because they need far more experience.</p>}</div>}
   </>;

@@ -24,8 +24,8 @@ const thinking = (m: string) => ({ thinkingLevel: /lite/.test(m) ? ThinkingLevel
 
 /** How long Gemini asks us to wait after a rate limit, in ms. */
 const waitFor = (e: any) => Math.min(65, Number(/retryDelay\W+(\d+)/.exec(String(e?.message))?.[1] ?? 20) + 1) * 1000;
-/** A person is waiting: ms of silence before a second model starts, before a model is given up, and after which no other is started. */
-const LIMITS = { hedge: 2500, first: 6000, noMoreAfter: 6000 };
+/** A person is waiting: ms of silence before a second model starts (then a third try), before a model is given up, and after which no other is started. */
+const LIMITS = { hedge: 1100, hedgeDeep: 2500, third: 1200, first: 6000, noMoreAfter: 6000 };
 export class Gemini implements Llm {
   constructor(private ai: Pick<GoogleGenAI, "models"> = new GoogleGenAI({ apiKey: config.geminiKey }), private limits = LIMITS) {}
   private restUntil = new Map<string, number>();
@@ -45,7 +45,7 @@ export class Gemini implements Llm {
         const limited = e?.status === 429;
         if (!begun && patient && n < 6 && (slow || temporary(e))) { await new Promise((r) => setTimeout(r, limited ? waitFor(e) + Math.random() * 4000 : 3000)); continue; }
         if (!begun && !slow && !limited && n < 1 && temporary(e)) { await new Promise((r) => setTimeout(r, 400)); continue; }
-        this.restUntil.set(model, Date.now() + (limited ? waitFor(e) : slow ? 15_000 : temporary(e) ? 60_000 : 0));
+        this.restUntil.set(model, Date.now() + (limited ? waitFor(e) : model === config.deepModel ? 600_000 : slow ? 15_000 : temporary(e) ? 5_000 : 0));
         throw new LlmUnavailable(slow ? "too slow" : String(e?.status ?? "error"));
       }
     }
@@ -68,7 +68,9 @@ export class Gemini implements Llm {
     const rest = (m: string) => this.restUntil.get(m) ?? 0;
     const all = [...new Set([o.model, config.lightModel, ...config.backupModels])], ready = all.filter((m) => rest(m) < Date.now());
     const list = ready.length ? ready : [...all].sort((a, b) => rest(a) - rest(b)).slice(0, 1);
-    if (list.length < 3) list.push(list[0]); // a second try often works at once
+    // Measured: a slow call usually stays slow, but a second call to the same model often answers in under a second.
+    const quick = list[0] === config.deepModel ? list[1] : list[0];
+    if (quick) list.splice(list.indexOf(quick) + 1, 0, quick);
     const began = Date.now(), running = new Map<number, AbortController>();
     return new Promise<Turn>((resolve, reject) => {
       let next = 0, winner = -1, timer: NodeJS.Timeout | undefined;
@@ -77,11 +79,11 @@ export class Gemini implements Llm {
         if (winner >= 0 || next >= list.length || Date.now() - began > this.limits.noMoreAfter) return false;
         const id = next++, model = list[id], stop = new AbortController();
         running.set(id, stop);
-        timer = setTimeout(launch, this.limits.hedge);
+        timer = setTimeout(launch, model === config.deepModel ? this.limits.hedgeDeep : id === 0 ? this.limits.hedge : this.limits.third); // the bigger model needs longer to think
         const first = () => {
           if (winner >= 0) return winner === id;
           winner = id; clearTimeout(timer);
-          for (const [k, c] of running) if (k !== id) { if (list[k] !== model) this.restUntil.set(list[k], Date.now() + 15_000); c.abort(); }
+          for (const [k, c] of running) if (k !== id) { if (list[k] !== model) this.restUntil.set(list[k], Date.now() + (list[k] === config.deepModel ? 600_000 : 15_000)); c.abort(); }
           return true;
         };
         this.once({ ...o, model, signal: AbortSignal.any([stop.signal, ...(o.signal ? [o.signal] : [])]) }, this.limits.first, first).then(resolve, (e) => {
@@ -122,6 +124,19 @@ export class Gemini implements Llm {
       return JSON.parse(r.text ?? "") as T;
     }));
   }
+}
+/** Turns a question into numbers for the semantic cache. Returns null when slow or unavailable. */
+let embedder: ((text: string, ms: number) => Promise<number[] | null>) | null = null;
+export const setEmbedder = (f: typeof embedder) => { embedder = f; }; // tests only
+const embedAi = config.geminiKey ? new GoogleGenAI({ apiKey: config.geminiKey }) : null;
+export async function embed(text: string, ms: number): Promise<number[] | null> {
+  if (embedder) return embedder(text, ms);
+  if (!embedAi) return null;
+  const t = performance.now();
+  try {
+    const r = await embedAi.models.embedContent({ model: config.embedModel, contents: text, config: { taskType: "SEMANTIC_SIMILARITY", outputDimensionality: 768, abortSignal: AbortSignal.timeout(ms) } });
+    return r.embeddings?.[0]?.values ?? null;
+  } catch (e: any) { console.error("embedding skipped:", e?.status ?? e?.name, Math.round(performance.now() - t), "ms"); return null; }
 }
 /** null when no key is set. Callers then use the simpler path that needs no AI. */
 let current: Llm | null = config.geminiKey ? new Gemini() : null;
