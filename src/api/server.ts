@@ -19,13 +19,20 @@ const uuid = z.uuid();
 class Bad extends Error { constructor(public statusCode: number, m: string) { super(m); } }
 const parse = <T>(s: z.ZodType<T>, v: unknown): T => { const r = s.safeParse(v); if (!r.success) throw new Bad(400, "Please check what you sent and try again."); return r.data; };
 
+/** Who to count for rate limits. On the host, r.ip is only a proxy. Vercel sets the first header and Render's edge the second.
+ *  Someone who skips Vercel can fake the first one, so chat also has a limit for everyone together. */
+export const visitor = (h: Record<string, unknown>, ip: string, hosted: boolean) => {
+  const v = hosted ? h["x-vercel-forwarded-for"] ?? h["cf-connecting-ip"] : undefined;
+  return typeof v === "string" && v.trim() ? v.split(",")[0].trim().slice(0, 64) : ip;
+};
+const CHATS_PER_MINUTE = 90;
 export async function buildServer() {
   requireConfig("databaseUrl", "sessionSecret", "adminPassword");
   // Request URLs and bodies are not logged: they can hold personal text.
-  const app = Fastify({ logger: false, trustProxy: config.production ? (_a: string, hop: number) => hop < config.proxyHops : false, bodyLimit: 64 * 1024 });
+  const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   await app.register(cookie, { secret: config.sessionSecret });
   await app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2 } });
-  await app.register(rateLimit, { global: true, max: 240, timeWindow: "1 minute", redis: config.redisUrl ? cacheRedis : undefined, skipOnError: true, nameSpace: "loop-rate:" });
+  await app.register(rateLimit, { global: true, max: 240, timeWindow: "1 minute", keyGenerator: (r) => visitor(r.headers, r.ip, config.production), redis: config.redisUrl ? cacheRedis : undefined, skipOnError: true, nameSpace: "loop-rate:" });
   const cookieOpts = { httpOnly: true, sameSite: "strict" as const, secure: config.production, path: "/", signed: true };
 
   app.addHook("onSend", async (_r, reply) => {
@@ -88,6 +95,10 @@ export async function buildServer() {
     const uid = await user(req, reply);
     const { conversationId, text } = parse(z.object({ conversationId: uuid, text: z.string().trim().min(1).max(2000) }), req.body);
     await ownConversation(uid, conversationId);
+    const minute = `loop:chats:${Math.floor(Date.now() / 60_000)}`;
+    const count = await cacheRedis.incr(minute).catch(() => 0);
+    if (count === 1) await cacheRedis.expire(minute, 120).catch(() => {});
+    if (count > CHATS_PER_MINUTE) throw new Bad(429, "Many people are chatting right now. Please wait a minute.");
     const lock = `loop:busy:${conversationId}`;
     const got = await cacheRedis.set(lock, "1", "EX", 90, "NX").catch(() => "OK");
     if (!got) throw new Bad(409, "Please wait for the current reply to finish.");

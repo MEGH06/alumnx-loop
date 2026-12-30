@@ -6,7 +6,7 @@ import { Document, Packer, Paragraph } from "docx";
 import PDFDocument from "pdfkit";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { z } from "zod";
-import { buildServer } from "../src/api/server.ts";
+import { buildServer, visitor } from "../src/api/server.ts";
 import { answer } from "../src/core/agent.ts";
 import { config } from "../src/core/config.ts";
 import { migrate, pool, q } from "../src/core/db.ts";
@@ -190,6 +190,15 @@ it("protects the team dashboard", async () => {
   const ok = await app.inject({ method: "POST", url: "/api/team/login", payload: { password: "test-password" } });
   const o = await app.inject({ url: "/api/team/overview", headers: { cookie: `loop_team=${ok.cookies[0].value}` } });
   expect(o.statusCode).toBe(200); expect(o.json().totals.questions).toBeGreaterThan(0);
+});
+it("counts real visitors, not the proxy, and has a limit for everyone together", async () => {
+  const h = { "x-vercel-forwarded-for": "203.0.113.7", "cf-connecting-ip": "198.51.100.4" };
+  expect(visitor(h, "10.0.0.1", true)).toBe("203.0.113.7");
+  expect(visitor({ "cf-connecting-ip": "198.51.100.4" }, "10.0.0.1", true)).toBe("198.51.100.4");
+  expect(visitor(h, "127.0.0.1", false)).toBe("127.0.0.1");
+  const s = await session(), now = Math.floor(Date.now() / 60_000);
+  for (const m of [now, now + 1]) await cacheRedis.set(`loop:chats:${m}`, "90");
+  expect((await s.chat("Hello")).status).toBe(429);
 });
 it("rejects bad input", async () => {
   const s = await session();

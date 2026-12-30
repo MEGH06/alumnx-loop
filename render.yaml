@@ -14,8 +14,6 @@ services:
         fromService: { type: keyvalue, name: alumnx-loop-redis, property: connectionString }
       - key: SESSION_SECRET
         generateValue: true
-      - key: PROXY_HOPS
-        value: "2"
       - key: ADMIN_PASSWORD # Render makes a random one; read it under Environment
         generateValue: true
       - key: GEMINI_API_KEY
