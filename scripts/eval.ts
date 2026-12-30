@@ -1,0 +1,14 @@
+import { writeFileSync } from "node:fs";
+import { config } from "../src/core/config.ts";
+import { migrate, pool } from "../src/core/db.ts";
+import { baseCases, runCases } from "../src/core/improve.ts";
+import { liveVersion, seedKb } from "../src/core/kb.ts";
+import { closeRedis } from "../src/core/redis.ts";
+await migrate(); await seedKb();
+const t = Date.now(), version = await liveVersion(), cases = baseCases();
+const { mode, results } = await runCases(version, cases, (r) => { if (!r.pass) console.log("FAIL", r.id, "-", r.why); });
+const pass = results.filter((r) => r.pass).length;
+console.log(`${pass}/${results.length} passed. Mode: ${mode}. Knowledge Base version ${version}. ${((Date.now() - t) / 1000).toFixed(1)} s`);
+writeFileSync("eval-results.json", JSON.stringify({ date: new Date().toISOString(), mode, model: mode === "answers" ? config.chatModel : null, version, passed: pass, total: results.length, not_run: cases.length - results.length, results }, null, 1));
+await closeRedis(); await pool.end();
+process.exit(pass === results.length ? 0 : 1);
