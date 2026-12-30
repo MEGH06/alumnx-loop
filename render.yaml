@@ -16,8 +16,8 @@ services:
         generateValue: true
       - key: PROXY_HOPS
         value: "2"
-      - key: ADMIN_PASSWORD
-        sync: false
+      - key: ADMIN_PASSWORD # Render makes a random one; read it under Environment
+        generateValue: true
       - key: GEMINI_API_KEY
         sync: false
       - key: ALUMNX_MCP_URL
