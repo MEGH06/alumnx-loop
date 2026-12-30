@@ -7,6 +7,16 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   if (!r.ok) throw Object.assign(new Error(d.error ?? "Something went wrong. Please try again."), { status: r.status });
   return d;
 }
+/** A free server sleeps when nobody uses it and needs about a minute to start. Asks until it answers. */
+let awake: Promise<void> | undefined;
+export const wake = () => (awake ??= (async () => {
+  for (const until = Date.now() + 120_000; Date.now() < until; await new Promise((ok) => setTimeout(ok, 2000))) {
+    const d = await fetch("/api/health", { signal: AbortSignal.timeout(30_000) }).then((r) => r.json(), () => null).catch(() => null);
+    if (d?.ok) return;
+  }
+  awake = undefined;
+  throw new Error("The server did not start. Please reload the page in a minute.");
+})());
 export async function stream(body: unknown, on: (event: string, data: any) => void) {
   const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
   if (!r) throw new Error("No connection. Check your internet and try again.");

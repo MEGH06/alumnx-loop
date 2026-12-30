@@ -22,13 +22,14 @@ const parse = <T>(s: z.ZodType<T>, v: unknown): T => { const r = s.safeParse(v);
 export async function buildServer() {
   requireConfig("databaseUrl", "sessionSecret", "adminPassword");
   // Request URLs and bodies are not logged: they can hold personal text.
-  const app = Fastify({ logger: false, trustProxy: config.production ? (_a: string, hop: number) => hop < 1 : false, bodyLimit: 64 * 1024 });
+  const app = Fastify({ logger: false, trustProxy: config.production ? (_a: string, hop: number) => hop < config.proxyHops : false, bodyLimit: 64 * 1024 });
   await app.register(cookie, { secret: config.sessionSecret });
   await app.register(multipart, { limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2 } });
   await app.register(rateLimit, { global: true, max: 240, timeWindow: "1 minute", redis: config.redisUrl ? cacheRedis : undefined, skipOnError: true, nameSpace: "loop-rate:" });
   const cookieOpts = { httpOnly: true, sameSite: "strict" as const, secure: config.production, path: "/", signed: true };
 
   app.addHook("onSend", async (_r, reply) => {
+    if (_r.url.startsWith("/api/") && !reply.hasHeader("Cache-Control")) reply.header("Cache-Control", "no-store"); // never kept by a CDN
     reply.header("X-Content-Type-Options", "nosniff").header("Referrer-Policy", "no-referrer").header("X-Frame-Options", "DENY")
       .header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'");
   });

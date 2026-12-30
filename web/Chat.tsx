@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, MOOD, STAGE, stream, usd } from "./api.ts";
+import { api, MOOD, STAGE, stream, usd, wake } from "./api.ts";
 
 type Msg = { id: string; role: "user" | "assistant"; content: string; meta?: any; feedback?: string | null; live?: boolean; created_at?: string };
 const STARTERS = ["What does the AI FDE Accelerator cost?", "When will the Talent Hunt interns be announced?", "Find AI Engineer jobs in Hyderabad"];
@@ -12,7 +12,10 @@ export function Chat() {
   const end = useRef<HTMLDivElement>(null), file = useRef<HTMLInputElement>(null), box = useRef<HTMLTextAreaElement>(null), current = useRef<string | null>(null);
   current.current = id;
   const refresh = () => api("/api/me").then(setMe);
-  useEffect(() => { refresh().catch((e) => setError(e.message)); }, []);
+  useEffect(() => {
+    const slow = setTimeout(() => setStatus("Starting the server. This can take up to a minute"), 2500);
+    wake().then(refresh).catch((e) => setError(e.message)).finally(() => { clearTimeout(slow); setStatus((s) => (s.startsWith("Starting") ? "" : s)); });
+  }, []);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs, status, resume]);
 
   async function open(cid: string | null) {
@@ -27,7 +30,7 @@ export function Chat() {
     let cid = "";
     const tmp = crypto.randomUUID(), here = () => current.current === cid;
     try {
-      cid = await ensure();
+      await wake(); cid = await ensure();
       setMsgs((m) => [...m, { id: tmp + "u", role: "user", content: t }]);
       await stream({ conversationId: cid, text: t }, (ev, d) => {
         if (!here()) return;
@@ -45,7 +48,7 @@ export function Chat() {
     setError("");
     if (f.size > 5 * 1024 * 1024) return setError("This file is over 5 MB. Please upload a smaller one.");
     try {
-      const cid = await ensure(), body = new FormData();
+      await wake(); const cid = await ensure(), body = new FormData();
       body.append("file", f);
       setResume({ filename: f.name, status: "queued" });
       const { id: rid } = await api(`/api/resumes?conversationId=${cid}`, "POST", body);

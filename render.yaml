@@ -1,0 +1,35 @@
+# Free plan: API and worker share one server. On a paid plan, run "npm run start:worker" as its own service.
+services:
+  - type: web
+    name: alumnx-loop-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerCommand: node scripts/start-free.mjs
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: alumnx-loop-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: alumnx-loop-redis, property: connectionString }
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: PROXY_HOPS
+        value: "2"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALUMNX_MCP_URL
+        sync: false
+  - type: keyvalue
+    name: alumnx-loop-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+databases:
+  - name: alumnx-loop-db
+    plan: free
+    region: singapore
+    ipAllowList: []

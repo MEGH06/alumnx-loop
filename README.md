@@ -14,6 +14,12 @@ npm run build && npm run dev
 ```
 Chat: http://127.0.0.1:8090. Team dashboard: http://127.0.0.1:8090/#team. Local data is kept in `.local/`.
 
+## Deploy
+Free setup: `vercel.json` serves the web app from Vercel and forwards `/api` to Render. `render.yaml` creates the API, Postgres and Redis on Render; secrets are typed into Render and are never in this repo.
+- Render's free plan has no separate worker, so `scripts/start-free.mjs` runs the API and worker as two processes on one server. On a paid plan the worker is its own service, with no code change.
+- A free server sleeps after 15 quiet minutes and takes about a minute to start. The page loads at once and says it is starting.
+- Free Redis is in memory only, so a Redis restart can lose waiting jobs. Free Postgres expires after 30 days.
+
 ## Parts
 | Part | Job |
 |---|---|

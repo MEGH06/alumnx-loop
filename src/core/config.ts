@@ -13,6 +13,7 @@ export const config = {
   lightModel: env("LIGHT_MODEL", "gemini-3.5-flash-lite"),
   backupModels: env("BACKUP_MODELS", "gemini-3.1-flash-lite").split(",").map((m) => m.trim()).filter(Boolean),
   port: Number(env("PORT", "8090")),
+  proxyHops: Number(env("PROXY_HOPS", "1")), // proxies in front of the API, used to find the real visitor for rate limits
   production: env("NODE_ENV") === "production",
 };
 export function requireConfig(...keys: (keyof typeof config)[]) {
