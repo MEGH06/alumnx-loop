@@ -36,7 +36,7 @@ const executor: AgentExecutor = {
       await q("INSERT INTO users(id) VALUES($1) ON CONFLICT DO NOTHING", [userId]);
       await q("INSERT INTO conversations(id,user_id,title) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET updated_at=now()", [conversationId, userId, `Agent: ${text.slice(0, 40)}`]);
       await q("INSERT INTO messages(id,conversation_id,role,content) VALUES($1,$2,'user',$3)", [asked, conversationId, text]);
-      const r = await answer({ text, userId, conversationId, messageId: id });
+      const r = await answer({ text, userId, conversationId, messageId: id, outside: true });
       await q("INSERT INTO messages(id,conversation_id,role,content,meta) VALUES($1,$2,'assistant',$3,$4)", [id, conversationId, r.content, JSON.stringify({ ...r.meta, a2a: true })]);
       enqueue("mood", { messageId: id, conversationId }, `mood-${id}`).catch(() => {});
       say(r.content, { sources: r.meta.sources.map((s) => ({ title: s.title, document: s.origin })), ...(r.meta.jobs ? { jobs: r.meta.jobs.map((j) => ({ title: j.title, company: j.company, location: j.location, url: j.url })) } : {}), ...(r.meta.unknown ? { unknown: true } : {}) });

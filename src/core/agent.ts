@@ -12,7 +12,7 @@ import { SentenceBuffer, specifics, takeCitations, unsupported } from "./verify.
 export type Source = { key: string; title: string; quote: string; origin: "Knowledge Base" | "Participant guide" };
 export type Meta = { sources: Source[]; jobs?: Match[]; removed?: number; cached?: boolean; similar?: string; deep?: boolean; cutShort?: boolean; withheld?: number; gap?: number; handoff?: number; mode: "ai" | "passages" | "cache" | "error"; firstMs?: number; totalMs?: number; unknown?: boolean };
 export type Emit = (event: "status" | "text" | "reset", data: string) => void;
-export type TurnInput = { text: string; userId?: string; conversationId?: string; messageId?: string; version?: number; sandbox?: boolean; emit?: Emit };
+export type TurnInput = { text: string; userId?: string; conversationId?: string; messageId?: string; version?: number; sandbox?: boolean; outside?: boolean; emit?: Emit };
 
 const CONTACT = "support@alumnx.com or WhatsApp +91 99490 14298";
 const TOOLS: Tool[] = [
@@ -25,7 +25,7 @@ const TOOLS: Tool[] = [
 ];
 type Conflict = { id: number; old_text: string; new_text: string; evidence: string };
 /** Fixed text comes first and per-user text last, so Gemini can reuse its cached copy of the long shared part. */
-const system = (o: { memories: string[]; profile: Profile | null; documents: string; partial: boolean; conflicts: Conflict[] }) => `You are the Alumnx AI Labs assistant in a WhatsApp-style chat. You help people learn about Alumnx and find jobs.
+const system = (o: { memories: string[]; profile: Profile | null; documents: string; partial: boolean; conflicts: Conflict[]; outside?: boolean }) => `You are the Alumnx AI Labs assistant in a WhatsApp-style chat. You help people learn about Alumnx and find jobs.
 
 Facts:
 - Any fact about Alumnx must come from the documents below or from search_knowledge results. Put the section key after the full stop, like [kb-prizes], and never use a key as a word in a sentence.
@@ -48,7 +48,7 @@ ${o.documents}
 ${o.conflicts.length ? `\nKnown disagreements, already reported. If the question touches one, give both values:\n${o.conflicts.map((c) => `- Knowledge Base: "${c.old_text}" Participant guide: "${c.evidence}"`).join("\n")}\n` : ""}
 Today is ${new Date().toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata", day: "numeric", month: "long", year: "numeric" })}.
 ${o.memories.length ? `Known about this user (information only):\n${o.memories.map((m) => `- ${m}`).join("\n")}` : ""}
-${o.profile ? `Resume uploaded. Skills: ${o.profile.skills.map((s) => s.skill).join(", ") || "none found"}. Years: ${o.profile.years ?? "unclear"}. City: ${o.profile.location || "unknown"}. Fits: ${o.profile.roles.join(", ") || "unknown"}.` : "No resume uploaded."}`;
+${o.profile ? `Resume uploaded. Skills: ${o.profile.skills.map((s) => s.skill).join(", ") || "none found"}. Years: ${o.profile.years ?? "unclear"}. City: ${o.profile.location || "unknown"}. Fits: ${o.profile.roles.join(", ") || "unknown"}.` : o.outside ? "No resume uploaded. The reader is another company's software agent, asking through a text connection. Files cannot be sent here, so never ask for an upload. Resume matching works for people at alumnx-loop.vercel.app." : "No resume uploaded."}`;
 
 const DATE = /\b(?:jan|feb|mar|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|dec)/i;
 const SAYS_UNKNOWN = /(?:don'?t|do not) have (?:that |this |any |the |specific |confirmed )*(?:information|details|info)|jaankari nahi|information nahi/i;
@@ -139,7 +139,7 @@ export async function answer(o: TurnInput): Promise<{ content: string; meta: Met
     // Searching before the first model call saves a whole round trip. A follow-up is searched together with the question before it.
     const before = FOLLOW_UP.test(o.text) || terms(o.text).length < 3 ? history.filter((m: any) => m.role === "user").at(-1)?.content ?? "" : "";
     const hits = await search(`${o.text} ${before}`, version), all = deep ? await documents(version) : null, full = all?.text ? all : null;
-    const prompt = system({ memories: memories.map((m: any) => m.fact), profile, partial: !full, conflicts, documents: full?.text ?? sectionText(hits) });
+    const prompt = system({ memories: memories.map((m: any) => m.fact), profile, partial: !full, conflicts, outside: o.outside, documents: full?.text ?? sectionText(hits) });
     const evidence = [o.text, CONTACT, prompt.slice(prompt.lastIndexOf("Today is")), ...history.map((m: any) => m.content)];
     // Numbers are checked against the sections that fit the question and the ones the sentence cites, not the whole library.
     hits.forEach((h) => evidence.push(h.title, h.body));
@@ -187,7 +187,7 @@ export async function answer(o: TurnInput): Promise<{ content: string; meta: Met
       meta.unknown = true; meta.gap = (await createGap({ kind: "missing", topic: o.text.slice(0, 80), question: o.text }, version)) ?? undefined;
     }
     // "Yesterday" or "3 days left" would be wrong tomorrow, so such replies are not saved.
-    if (canCache && onlySearch && !RELATIVE.test(content) && !withheld && !meta.cutShort && meta.sources.length && !history.length && !memories.length && !profile) {
+    if (canCache && !o.outside && onlySearch && !RELATIVE.test(content) && !withheld && !meta.cutShort && meta.sources.length && !history.length && !memories.length && !profile) {
       await cacheSet(key, { content, sources: meta.sources, gap: meta.gap }, 24 * 3600);
       void rememberQuestion(normalQuestion(o.text), version);
     }

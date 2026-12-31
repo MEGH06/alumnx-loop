@@ -77,6 +77,8 @@ export function checkWeeks(raw: Week[], weeks: number, allowed: Set<string>, evi
   });
   return { weeks: out, issues, removed };
 }
+/** Shortens at the end of a sentence, never in the middle of a word. */
+export const wholeSentences = (t: string, n: number) => { if (t.length <= n) return t; const cut = t.slice(0, n + 1), i = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? ")); return i > 40 ? cut.slice(0, i + 1) : `${cut.slice(0, cut.lastIndexOf(" "))}...`; };
 /** The document's own capital letters, when the model changed them. */
 const asWritten = (body: string, quote: string) => { const i = body.toLowerCase().indexOf(quote.toLowerCase()); return i < 0 ? quote : body.slice(i, i + quote.length); };
 /** A program is suggested only if an approved document, quoted word for word, shows that it teaches a missing skill. */
@@ -88,7 +90,7 @@ export function checkProgram(r: any, gaps: Demand[], sections: Section[]): Progr
     // The quote itself must name the skill, so a general sentence cannot pass as proof.
     return s && gap && quote.length > 5 && flat(s.body).includes(flat(quote)) && findSkills(quote).concat(quote).some((x) => x.toLowerCase().includes(gap.skill.toLowerCase())) ? [{ skill: gap.skill, quote: asWritten(s.body, quote), title: s.title.split(" > ").pop()! }] : [];
   });
-  const seen = new Set<string>(), proven = teaches.filter((t: any) => !seen.has(t.skill) && seen.add(t.skill)), name = short(r.program, 80), why = short(r.why, 320), text = sections.map((s) => `${s.title}\n${s.body}`).join("\n");
+  const seen = new Set<string>(), proven = teaches.filter((t: any) => !seen.has(t.skill) && seen.add(t.skill)), name = short(r.program, 80), why = wholeSentences(short(r.why, 1000), 320), text = sections.map((s) => `${s.title}\n${s.body}`).join("\n");
   const fine = !!why && !unsupported(why, `${text} ${gaps.map((g) => `${g.jobs}`).join(" ")}`).length && !PROMISE.test(why);
   if (!r.needed) return no(fine ? why : "You can close these gaps with your own projects. You do not need a program for this plan.");
   if (!proven.length || !name || !flat(text).includes(flat(name))) return no("I found no proof in the approved documents that an Alumnx program teaches what you are missing, so I do not suggest one.");

@@ -11,7 +11,7 @@ import { config } from "../src/core/config.ts";
 import { migrate, pool, q } from "../src/core/db.ts";
 import { seedKb } from "../src/core/kb.ts";
 import { setEmbedder, setLlm } from "../src/core/llm.ts";
-import { checkProgram, checkWatch, checkWeeks, problems, rolesByRule, runMission, weekByRule } from "../src/core/mission.ts";
+import { checkProgram, checkWatch, checkWeeks, problems, rolesByRule, runMission, weekByRule, wholeSentences } from "../src/core/mission.ts";
 import { cacheRedis, closeRedis, connectCache } from "../src/core/redis.ts";
 
 let app: Awaited<ReturnType<typeof buildServer>>, portal: Server, base = "";
@@ -61,6 +61,10 @@ it("checker: a program needs an exact quote that names a missing skill", () => {
   const s = [{ key: "kb-w6", ord: 1, source: "kb", title: "Accelerator > Week 6", body: "AI FDE Accelerator. Week 6 covers MCP servers." }] as any, gaps = [{ skill: "MCP", jobs: 3, have: false }], say = (quote: string) => checkProgram({ needed: true, program: "AI FDE Accelerator", why: "It covers MCP.", teaches: [{ skill: "MCP", section_key: "kb-w6", quote }] }, gaps, s);
   expect(say("Week 6 covers MCP servers").needed).toBe(true); expect(say("We teach MCP in depth").needed).toBe(false); expect(say("AI FDE Accelerator").needed).toBe(false);
   expect(checkProgram({ needed: false, program: "", why: "It costs ₹99,999 so skip it.", teaches: [] }, gaps, s).why).not.toContain("99,999");
+});
+it("shortens a reason at the end of a sentence", () => {
+  const one = "This sentence is long enough to stand by itself here.";
+  expect(wholeSentences(`${one} This part is cut away`, 60)).toBe(one); expect(wholeSentences("word ".repeat(30), 22)).toBe("word word word word...");
 });
 it("finds roles in a goal without AI", () => {
   expect(rolesByRule("I want to be an AI engineer", profile)).toEqual(["AI engineer"]); expect(rolesByRule("a better life", profile)).toEqual(["AI Engineer"]);
@@ -127,7 +131,7 @@ it("A2A: an outside agent finds the card, chats with memory, and cannot reach we
   const a = await ask("What does the Standard plan cost?", ""); expect(a.parts[0].content.value).toContain("₹20,060"); expect(a.contextId).toBeTruthy();
   await ask("And for how long is it?", a.contextId); expect(seen.at(-1).contents.length).toBe(3);
   await ask("What is in my resume?", p.id); // a web chat's id opens a new, empty chat
-  expect(seen.at(-1).contents.length).toBe(1); expect(seen.at(-1).system).toContain("No resume uploaded");
+  expect(seen.at(-1).contents.length).toBe(1); expect(seen.at(-1).system).toContain("No resume uploaded"); expect(seen.at(-1).system).toContain("never ask for an upload");
   expect((await q("SELECT 1 FROM messages WHERE conversation_id=$1", [p.id]))).toHaveLength(0);
   const rpc = (method: string, params: object, version = "1.0") => app.inject({ method: "POST", url: "/api/a2a", headers: { "a2a-version": version }, payload: { jsonrpc: "2.0", id: 1, method, params } });
   expect((await rpc("ListTasks", {})).json().result?.tasks ?? []).toHaveLength(0); expect((await rpc("SendMessage", {}, "9.9")).json().error).toBeTruthy();
