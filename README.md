@@ -27,7 +27,7 @@ Free setup: `vercel.json` serves the web app from Vercel and forwards `/api` to 
 |---|---|
 | `web/` | React chat and team dashboard |
 | `src/api/` | Chat API: sessions, rate limits, streamed replies. Keeps no local state |
-| `src/worker/` | Slow work from the queue: resumes, mood, Knowledge Base tests, team summaries |
+| `src/worker/` | Slow work from the queue: resumes, Career Missions, daily job checks, mood, Knowledge Base tests, team summaries |
 | `src/core/` | Agent, search, answer check, job ranking, approval loop |
 
 Postgres holds the main record. Redis holds the cache and the queue.
@@ -49,6 +49,31 @@ Postgres holds the main record. Redis holds the cache and the queue.
 | Prompt caching | The bigger model gets all documents, with the fixed text first, so Gemini can reuse its cached copy. Simple questions use a short prompt instead, which measured faster |
 | Timeouts and retries | If a model is silent for 1.1 seconds, a second call starts beside it and the first to answer wins. A model that fails rests for a while |
 | Time budget | A whole reply gets 15 seconds. After that the user keeps the checked sentences, or sees the closest approved passage |
+
+## Career Mission
+The user gives a resume and a goal, such as "AI engineer in 12 weeks". Six small steps run in the worker, with live progress in the chat:
+
+| Step | How |
+|---|---|
+| Planner | AI turns the goal into job titles to search |
+| Job agent and Skill agent | Run at the same time, without AI. One ranks portal jobs. The other counts which skills up to 24 real listings ask for and the resume does not show |
+| Program agent | AI says if an Alumnx program is worth it. A yes needs an exact quote from an approved document that names a missing skill |
+| Plan writer | AI writes one entry per week |
+| Checker | Code, not AI. Skills must come from the resume, the goal or the listings. Dates, prices and links need a source. The writer gets one chance to repair, then bad items are removed |
+
+- It took 10 to 18 seconds in our local runs, with 3 AI calls, or 4 when the plan needs a repair.
+- Without AI it still shows real jobs and missing skills, with a simple plan made by rules. Without the jobs portal it stops and says why.
+- If the user agrees, it looks for new jobs once a day for 30 days. It uses no AI for this and never applies. On the free server, which sleeps, a missed check runs when the user comes back.
+- Deleting the resume also deletes the missions made from it.
+
+## Other agents (A2A)
+Agents of other companies can find the public card at `/.well-known/agent-card.json` and ask questions through the A2A 1.0 protocol (JSON-RPC, official SDK).
+```bash
+npm run a2a-demo -- https://alumnx-loop.vercel.app
+```
+- They get the same answers, answer check and rate limits as the chat. Each outside conversation is separate and cannot reach a web user's chats or resume.
+- There is no login, so it offers only what the public chat offers. Streaming, files and stored tasks are not supported.
+- Our own agents do not use A2A between them. They share one process, so a network protocol would only add delay and new ways to fail.
 
 ## Finding mistakes
 The worker reads all documents once per version and reports sentences that disagree. A report is accepted only if both sentences are really in the documents and are about the same thing.

@@ -115,15 +115,20 @@ export function requiredYears(t: string): { min: number; max: number | null } | 
   return /experience is no bar|freshers? (?:can|welcome|may)|\bintern(?:ship)?\b/i.test(t) ? { min: 0, max: null } : null;
 }
 const IMPLIES: Record<string, string> = { PostgreSQL: "SQL", MySQL: "SQL", FastAPI: "Python", Django: "Python", Flask: "Python", "Next.js": "React", LangChain: "LLM APIs", RAG: "LLM APIs" };
+/** Skills the resume shows. Using PostgreSQL shows SQL, using FastAPI shows Python: the same resume quote is the proof. */
+export function shownSkills(p: Profile): Map<string, Evidence> {
+  const have = new Map(p.skills.map((s) => [canonicalSkill(s.skill).toLowerCase(), s]));
+  for (const [skill, shows] of Object.entries(IMPLIES)) { const s = have.get(skill.toLowerCase()); if (s && !have.has(shows.toLowerCase())) have.set(shows.toLowerCase(), { skill: shows, quote: s.quote }); }
+  return have;
+}
+const skillsOf = (j: PortalJob) => [...new Set([...j.tags.map(canonicalSkill), ...findSkills(`${j.title}. ${j.tags.join(", ")}. ${j.description}`)])];
 /** Rules, not AI, decide the order. Skills 60, experience 25, location 15. Unknown facts get half marks and are labelled. */
 export function rank(jobs: PortalJob[], p: Profile): { matches: Match[]; removed: number } {
-  const have = new Map(p.skills.map((s) => [canonicalSkill(s.skill).toLowerCase(), s]));
-  // Using PostgreSQL shows SQL, using FastAPI shows Python. The same resume quote is the proof.
-  for (const [skill, shows] of Object.entries(IMPLIES)) { const s = have.get(skill.toLowerCase()); if (s && !have.has(shows.toLowerCase())) have.set(shows.toLowerCase(), { skill: shows, quote: s.quote }); }
+  const have = shownSkills(p);
   let removed = 0;
   const matches: Match[] = [];
   for (const j of jobs) {
-    const text = `${j.title}. ${j.tags.join(", ")}. ${j.description}`, need = [...new Set([...j.tags.map(canonicalSkill), ...findSkills(text)])], notes: string[] = [];
+    const text = `${j.title}. ${j.tags.join(", ")}. ${j.description}`, need = skillsOf(j), notes: string[] = [];
     const { years: yrs, doubt } = yearsFor(j);
     if (doubt) notes.push("The portal lists this for freshers, but the title is senior. Check before applying");
     if (yrs && p.years !== null && yrs.min > p.years + 2) { removed++; continue; }
@@ -145,24 +150,42 @@ export function rank(jobs: PortalJob[], p: Profile): { matches: Match[]; removed
 }
 /** The portal needs skills and experience, not the person's email, phone or profile links. */
 export const withoutContacts = (t: string) => t.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "").replace(/\+?\d[\d\s()-]{8,}\d/g, "").replace(/(?:https?:\/\/)?(?:www\.)?(?:linkedin|github)\.com\/\S+/gi, "");
-export type JobResult = { matches: Match[]; removed: number; found: number; weak: boolean };
-export async function findJobs(o: { keywords: string[]; location?: string; profile?: Profile | null; resumeText?: string }): Promise<JobResult> {
+const asking = new Map<string, Promise<PortalJob[]>>(); // two agents asking the same thing share one portal call
+function one(tool: ToolName, text: string): Promise<PortalJob[]> {
+  const key = `${tool} ${text}`, p = asking.get(key) ?? search(tool, text).finally(() => asking.delete(key));
+  asking.set(key, p);
+  return p;
+}
+async function search(tool: ToolName, text: string) {
+  const key = cacheKey("jobs", tool, text), hit = tool === "search_jobs_by_keyword" ? await cacheGet<PortalJob[]>(key) : null;
+  if (hit) return hit;
+  const r = await callPortal(tool, text);
+  if (tool === "search_jobs_by_keyword") await cacheSet(key, r, 600); // resumes are personal and never cached
+  return r;
+}
+const linkOf = (j: PortalJob) => j.url || `${j.title}|${j.company}`.toLowerCase();
+const unique = (jobs: PortalJob[]) => { const seen = new Set<string>(); return jobs.filter((j) => { const k = linkOf(j); return seen.has(k) ? false : (seen.add(k), true); }); };
+export type Demand = { skill: string; jobs: number; have: boolean };
+/** Counts which skills real listings for these roles ask for. No AI: each number can be checked against the portal. */
+export async function skillDemand(roles: string[], profile: Profile): Promise<{ total: number; skills: Demand[] }> {
+  const runs = await Promise.allSettled(roles.map((r) => one("search_jobs_by_keyword", r)));
+  if (!runs.some((r) => r.status === "fulfilled")) throw new JobsUnavailable("portal did not respond");
+  const all = unique(runs.flatMap((r) => (r.status === "fulfilled" ? r.value : []))).slice(0, 24);
+  const jobs = await Promise.all(all.map(withDetails)), have = shownSkills(profile), n = new Map<string, { skill: string; jobs: number }>();
+  for (const j of jobs) for (const s of skillsOf(j)) { const k = s.toLowerCase(), c = n.get(k) ?? { skill: s, jobs: 0 }; c.jobs++; n.set(k, c); }
+  return { total: jobs.length, skills: [...n.values()].filter((s) => s.skill.length < 40).sort((a, b) => b.jobs - a.jobs || a.skill.localeCompare(b.skill)).map((s) => ({ ...s, have: have.has(s.skill.toLowerCase()) })) };
+}
+export type JobResult = { matches: Match[]; removed: number; found: number; weak: boolean; links: string[] };
+export async function findJobs(o: { keywords: string[]; location?: string; profile?: Profile | null; resumeText?: string; limit?: number }): Promise<JobResult> {
   const profile: Profile = { ...(o.profile ?? { skills: [], years: null, location: "", roles: [], summary: "" }) };
   if (o.location) profile.location = o.location;
   const words = [...new Set(o.keywords.map((k) => k.trim()).filter(Boolean))].slice(0, 4);
-  const one = async (tool: ToolName, text: string) => {
-    const key = cacheKey("jobs", tool, text), hit = tool === "search_jobs_by_keyword" ? await cacheGet<PortalJob[]>(key) : null;
-    if (hit) return hit;
-    const r = await callPortal(tool, text);
-    if (tool === "search_jobs_by_keyword") await cacheSet(key, r, 600); // resumes are personal and never cached
-    return r;
-  };
   const runs = await Promise.allSettled([...(o.resumeText ? [one("search_jobs_by_resume", withoutContacts(o.resumeText).slice(0, 12_000))] : []), ...words.map((w) => one("search_jobs_by_keyword", w))]);
   const ok = runs.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   if (!ok.length) throw new JobsUnavailable("portal did not respond");
-  const seen = new Set<string>(), all = ok.flat().filter((j) => { const k = j.url || `${j.title}|${j.company}`.toLowerCase(); return seen.has(k) ? false : (seen.add(k), true); });
+  const all = unique(ok.flat());
   // Rank once on the short listings, open the best 12 pages, then rank again with full details.
   const first = rank(all, profile);
   const { matches, removed: later } = rank(await Promise.all(first.matches.slice(0, 12).map(withDetails)), profile), removed = first.removed + later;
-  return { matches: matches.slice(0, 5), removed, found: all.length, weak: !!o.profile && (matches[0]?.score ?? 0) < 45 };
+  return { matches: matches.slice(0, o.limit ?? 5), removed, found: all.length, links: all.map(linkOf), weak: !!o.profile && (matches[0]?.score ?? 0) < 45 };
 }

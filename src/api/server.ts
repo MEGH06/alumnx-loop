@@ -12,8 +12,10 @@ import { config, requireConfig } from "../core/config.ts";
 import { migrate, pool, q } from "../core/db.ts";
 import { seedKb } from "../core/kb.ts";
 import { llm } from "../core/llm.ts";
+import { dueWatches, newSteps } from "../core/mission.ts";
 import { cacheRedis, closeRedis, connectCache, enqueue, redisOk } from "../core/redis.ts";
 import { fileKind } from "../core/resume.ts";
+import { registerA2a } from "./a2a.ts";
 
 const uuid = z.uuid();
 class Bad extends Error { constructor(public statusCode: number, m: string) { super(m); } }
@@ -58,6 +60,13 @@ export async function buildServer() {
   async function ownConversation(uid: string, id: string) {
     if (!(await q("SELECT 1 FROM conversations WHERE id=$1 AND user_id=$2", [parse(uuid, id), uid])).length) throw new Bad(404, "This chat was not found.");
   }
+  /** One limit for everyone together: people, missions and outside agents. */
+  async function countChat(n = 1) {
+    const minute = `loop:chats:${Math.floor(Date.now() / 60_000)}`, count = await cacheRedis.incrby(minute, n).catch(() => 0);
+    if (count === n) await cacheRedis.expire(minute, 120).catch(() => {});
+    if (count > CHATS_PER_MINUTE) throw new Bad(429, "Many people are chatting right now. Please wait a minute.");
+  }
+  registerA2a(app, countChat);
   const usageOf = (id: string) => q("SELECT message_id,stage,model,sum(input_tokens)::int input,sum(output_tokens)::int output,sum(cost_usd)::float cost,bool_or(cost_usd IS NULL) unknown_price,sum(ms)::int ms FROM llm_calls WHERE conversation_id=$1 GROUP BY 1,2,3 ORDER BY min(id)", [id]);
 
   app.get("/api/health", { config: { rateLimit: false } }, async (_r, reply) => {
@@ -67,9 +76,11 @@ export async function buildServer() {
   app.get("/api/me", async (req, reply) => {
     const uid = await user(req, reply);
     const [conversations, memories, resumes] = await Promise.all([
-      q("SELECT id,title,updated_at FROM conversations WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 60", [uid]),
+      q("SELECT id,title,updated_at,(SELECT coalesce(sum(unread),0)::int FROM missions m WHERE m.conversation_id=c.id) new_jobs FROM conversations c WHERE user_id=$1 ORDER BY updated_at DESC LIMIT 60", [uid]),
       q("SELECT id,fact FROM memories WHERE user_id=$1 ORDER BY id DESC", [uid]),
       q("SELECT id,filename,status FROM resumes WHERE user_id=$1 AND status<>'failed' ORDER BY created_at DESC LIMIT 1", [uid])]);
+    // The free server sleeps, so a daily job check that was missed runs when the user is back.
+    void dueWatches(uid).then((d) => Promise.all(d.map((m) => enqueue("watch", { missionId: m.id }, `watch-${m.id}-${Math.floor(Date.now() / 600_000)}`)))).catch(() => {});
     return { conversations, memories, resume: resumes[0] ?? null, ai: !!llm(), jobs: !!config.mcpUrl };
   });
   app.post("/api/conversations", async (req, reply) => {
@@ -80,9 +91,11 @@ export async function buildServer() {
   app.get<{ Params: { id: string } }>("/api/conversations/:id", async (req, reply) => {
     const uid = await user(req, reply);
     await ownConversation(uid, req.params.id);
-    const [messages, usage] = await Promise.all([
-      q("SELECT m.id,role,content,meta,m.created_at,(SELECT value FROM sentiments s WHERE s.message_id=m.id AND source='human') feedback FROM messages m WHERE conversation_id=$1 ORDER BY seq", [req.params.id]), usageOf(req.params.id)]);
-    return { messages, usage };
+    const [messages, usage, missions] = await Promise.all([
+      q("SELECT m.id,role,content,meta,m.created_at,(SELECT value FROM sentiments s WHERE s.message_id=m.id AND source='human') feedback FROM messages m WHERE conversation_id=$1 ORDER BY seq", [req.params.id]), usageOf(req.params.id),
+      q(`SELECT ${MISSION} FROM missions WHERE conversation_id=$1 ORDER BY created_at`, [req.params.id])]);
+    await q("UPDATE missions SET unread=0 WHERE conversation_id=$1 AND unread>0", [req.params.id]);
+    return { messages, usage, missions };
   });
   app.delete<{ Params: { id: string } }>("/api/conversations/:id", async (req, reply) => {
     const uid = await user(req, reply);
@@ -95,10 +108,7 @@ export async function buildServer() {
     const uid = await user(req, reply);
     const { conversationId, text } = parse(z.object({ conversationId: uuid, text: z.string().trim().min(1).max(2000) }), req.body);
     await ownConversation(uid, conversationId);
-    const minute = `loop:chats:${Math.floor(Date.now() / 60_000)}`;
-    const count = await cacheRedis.incr(minute).catch(() => 0);
-    if (count === 1) await cacheRedis.expire(minute, 120).catch(() => {});
-    if (count > CHATS_PER_MINUTE) throw new Bad(429, "Many people are chatting right now. Please wait a minute.");
+    await countChat();
     const lock = `loop:busy:${conversationId}`;
     const got = await cacheRedis.set(lock, "1", "EX", 90, "NX").catch(() => "OK");
     if (!got) throw new Bad(409, "Please wait for the current reply to finish.");
@@ -152,9 +162,44 @@ export async function buildServer() {
     if (!r) throw new Bad(404, "This resume was not found.");
     return r;
   });
+  const MISSION = "id,goal,weeks,status,error,steps,result,watch_until>now() AS watching,watch_until,checked_at,new_jobs";
+  app.post("/api/missions", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const uid = await user(req, reply);
+    const { conversationId, goal, weeks } = parse(z.object({ conversationId: uuid, goal: z.string().trim().min(5).max(300), weeks: z.union([z.literal(4), z.literal(8), z.literal(12)]) }), req.body);
+    await ownConversation(uid, conversationId);
+    if (!config.mcpUrl) throw new Bad(503, "The jobs portal is not connected, so a mission cannot start.");
+    if (!(await q("SELECT 1 FROM resumes WHERE user_id=$1 AND status='ready' LIMIT 1", [uid])).length) throw new Bad(409, "Please upload your resume first.");
+    const [n] = await q("SELECT count(*) FILTER(WHERE status IN('queued','working') AND created_at>now()-interval '10 minutes')::int busy,count(*) FILTER(WHERE created_at>now()-interval '1 day')::int today FROM missions WHERE user_id=$1", [uid]);
+    if (n.busy) throw new Bad(409, "Your last mission is still running.");
+    if (n.today >= 10) throw new Bad(429, "You can start 10 missions a day. Please try again tomorrow.");
+    await countChat(3); // about three AI calls
+    const id = randomUUID(), msg = randomUUID();
+    await q("INSERT INTO missions(id,user_id,conversation_id,goal,weeks,steps) VALUES($1,$2,$3,$4,$5,$6)", [id, uid, conversationId, goal, weeks, JSON.stringify(newSteps())]);
+    await q("INSERT INTO messages(id,conversation_id,role,content) VALUES($1,$2,'user',$3)", [msg, conversationId, `Career Mission (${weeks} weeks): ${goal}`]);
+    await q("UPDATE conversations SET updated_at=now(), title=CASE WHEN title='New chat' THEN $2 ELSE title END WHERE id=$1", [conversationId, `Mission: ${goal}`.slice(0, 48)]);
+    try { await enqueue("mission", { missionId: id }, `mission-${id}`); }
+    catch { await q("DELETE FROM missions WHERE id=$1", [id]); await q("DELETE FROM messages WHERE id=$1", [msg]); throw new Bad(503, "Missions are not available right now. Please try again in a few minutes."); }
+    return { id };
+  });
+  app.get<{ Params: { id: string } }>("/api/missions/:id", async (req, reply) => {
+    const uid = await user(req, reply), [m] = await q(`SELECT ${MISSION} FROM missions WHERE id=$1 AND user_id=$2`, [parse(uuid, req.params.id), uid]);
+    if (!m) throw new Bad(404, "This mission was not found.");
+    return m;
+  });
+  app.post<{ Params: { id: string } }>("/api/missions/:id/watch", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const uid = await user(req, reply), id = parse(uuid, req.params.id), { on } = parse(z.object({ on: z.boolean() }), req.body);
+    const ok = await q("UPDATE missions SET watch_until=CASE WHEN $3 THEN now()+interval '30 days' END WHERE id=$1 AND user_id=$2 AND status='ready' RETURNING 1", [id, uid, on]);
+    if (!ok.length) throw new Bad(404, "This mission was not found.");
+    if (on) await q("UPDATE missions SET watch_until=NULL WHERE user_id=$1 AND id<>$2", [uid, id]); // one daily search per person
+    return { ok: true };
+  });
   app.delete("/api/my-data", async (req, reply) => {
     const uid = await user(req, reply), what = parse(z.object({ what: z.enum(["resume", "memory"]) }), req.query).what;
-    await q(what === "resume" ? "DELETE FROM resumes WHERE user_id=$1" : "DELETE FROM memories WHERE user_id=$1", [uid]);
+    if (what === "resume") { // a mission is made from the resume, so it goes too
+      await q("DELETE FROM messages WHERE meta ? 'mission' AND conversation_id IN(SELECT id FROM conversations WHERE user_id=$1)", [uid]);
+      await q("DELETE FROM missions WHERE user_id=$1", [uid]);
+      await q("DELETE FROM resumes WHERE user_id=$1", [uid]);
+    } else await q("DELETE FROM memories WHERE user_id=$1", [uid]);
     return { ok: true };
   });
 

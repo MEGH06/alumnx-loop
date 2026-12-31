@@ -16,6 +16,7 @@ export const config = {
   embedModel: env("EMBED_MODEL", "gemini-embedding-001"),
   answerBudgetMs: Number(env("ANSWER_BUDGET_MS", "15000")), // the longest a person waits for a whole reply
   port: Number(env("PORT", "8090")),
+  publicUrl: env("PUBLIC_URL", env("NODE_ENV") === "production" ? "https://alumnx-loop.vercel.app" : `http://127.0.0.1:${env("PORT", "8090")}`), // shown in the A2A agent card
   production: env("NODE_ENV") === "production",
 };
 export function requireConfig(...keys: (keyof typeof config)[]) {

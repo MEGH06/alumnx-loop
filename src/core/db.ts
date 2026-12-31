@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS gaps(
   status text NOT NULL DEFAULT 'open' CHECK(status IN('open','testing','published','rejected','failed')), note text NOT NULL DEFAULT '', version_id int, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS learned_tests(id serial PRIMARY KEY, gap_id int REFERENCES gaps(id), question text NOT NULL, expect text NOT NULL, forbid text, active boolean NOT NULL DEFAULT false);
 CREATE TABLE IF NOT EXISTS test_runs(id serial PRIMARY KEY, version_id int NOT NULL, mode text NOT NULL, total int NOT NULL DEFAULT 0, passed int NOT NULL DEFAULT 0, results jsonb NOT NULL DEFAULT '[]', status text NOT NULL DEFAULT 'running', created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS missions(
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  goal text NOT NULL, weeks int NOT NULL, status text NOT NULL DEFAULT 'queued' CHECK(status IN('queued','working','ready','failed')), error text,
+  steps jsonb NOT NULL DEFAULT '[]', result jsonb, watch_until timestamptz, checked_at timestamptz, seen text[] NOT NULL DEFAULT '{}', new_jobs jsonb NOT NULL DEFAULT '[]', unread int NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS missions_user ON missions(user_id);
 CREATE TABLE IF NOT EXISTS handoffs(id serial PRIMARY KEY, conversation_id uuid REFERENCES conversations(id) ON DELETE CASCADE, reason text NOT NULL, contact text, summary text, status text NOT NULL DEFAULT 'open', created_at timestamptz NOT NULL DEFAULT now());
 `;
 export async function migrate() {

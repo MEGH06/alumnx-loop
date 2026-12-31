@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Mission, MissionForm } from "./Mission.tsx";
 import { api, MOOD, STAGE, stream, usd, wake } from "./api.ts";
 
 type Msg = { id: string; role: "user" | "assistant"; content: string; meta?: any; feedback?: string | null; live?: boolean; created_at?: string };
@@ -8,7 +9,7 @@ const STEPS: Record<string, string> = { queued: "Waiting to start", reading: "Re
 export function Chat() {
   const [me, setMe] = useState<any>(null), [id, setId] = useState<string | null>(null), [msgs, setMsgs] = useState<Msg[]>([]), [usage, setUsage] = useState<any[]>([]);
   const [text, setText] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState(""), [side, setSide] = useState(false), [cost, setCost] = useState(false);
-  const [resume, setResume] = useState<any>(null);
+  const [resume, setResume] = useState<any>(null), [missions, setMissions] = useState<any[]>([]), [form, setForm] = useState(false);
   const end = useRef<HTMLDivElement>(null), file = useRef<HTMLInputElement>(null), box = useRef<HTMLTextAreaElement>(null), current = useRef<string | null>(null);
   current.current = id;
   const refresh = () => api("/api/me").then(setMe);
@@ -16,11 +17,11 @@ export function Chat() {
     const slow = setTimeout(() => setStatus("Starting the server. This can take up to a minute"), 2500);
     wake().then(refresh).catch((e) => setError(e.message)).finally(() => { clearTimeout(slow); setStatus((s) => (s.startsWith("Starting") ? "" : s)); });
   }, []);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs, status, resume]);
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs, status, resume, form, missions.length]);
 
   async function open(cid: string | null) {
-    setId(cid); setSide(false); setError(""); setMsgs([]); setUsage([]); setResume(null); setCost(false);
-    if (cid) try { const d = await api(`/api/conversations/${cid}`); setMsgs(d.messages); setUsage(d.usage); } catch (e: any) { setError(e.message); }
+    setId(cid); setSide(false); setError(""); setMsgs([]); setUsage([]); setResume(null); setCost(false); setMissions([]); setForm(false);
+    if (cid) try { const d = await api(`/api/conversations/${cid}`); if (current.current !== cid) return; setMsgs(d.messages); setUsage(d.usage); setMissions(d.missions); refresh().catch(() => {}); } catch (e: any) { setError(e.message); }
   }
   async function ensure() { if (id) return id; const c = await api("/api/conversations", "POST", {}); setId(c.id); current.current = c.id; return c.id as string; }
   async function send(t = text) {
@@ -62,8 +63,30 @@ export function Chat() {
       refresh().catch(() => {});
     } catch (e: any) { setResume(null); setError(e.message); }
   }
+  const running = missions.find((m) => m.status === "queued" || m.status === "working");
+  useEffect(() => {
+    if (!running) return;
+    const cid = id, t = setInterval(async () => {
+      const m = await api(`/api/missions/${running.id}`).catch(() => null);
+      if (!m || current.current !== cid) return;
+      if (m.status !== "ready") return setMissions((all) => all.map((x) => (x.id === m.id ? m : x)));
+      const d = await api(`/api/conversations/${cid}`).catch(() => null);
+      if (d && current.current === cid) { setMsgs(d.messages); setUsage(d.usage); setMissions(d.missions); }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [running?.id, id]);
+  async function mission(goal: string, weeks: number) {
+    setError("");
+    try {
+      await wake(); const cid = await ensure(), { id: mid } = await api("/api/missions", "POST", { conversationId: cid, goal, weeks });
+      const d = await api(`/api/conversations/${cid}`);
+      if (current.current === cid) { setForm(false); setResume(null); setMsgs(d.messages); setMissions(d.missions); }
+      refresh().catch(() => {}); return mid;
+    } catch (e: any) { setError(e.message); }
+  }
+  async function watch(m: any, on: boolean) { try { await api(`/api/missions/${m.id}/watch`, "POST", { on }); setMissions((all) => all.map((x) => ({ ...x, watching: x.id === m.id ? on : on ? false : x.watching }))); } catch (e: any) { setError(e.message); } }
   const rate = async (m: Msg, value: string) => { try { await api("/api/feedback", "POST", { messageId: m.id, value }); setMsgs((all) => all.map((x) => (x.id === m.id ? { ...x, feedback: value } : x))); } catch (e: any) { setError(e.message); } };
-  const forget = async (what: string) => { await api(`/api/my-data?what=${what}`, "DELETE").catch((e) => setError(e.message)); if (what === "resume") setResume(null); refresh(); };
+  const forget = async (what: string) => { await api(`/api/my-data?what=${what}`, "DELETE").catch((e) => setError(e.message)); if (what === "resume") { setResume(null); if (id) open(id); } refresh(); };
   const total = usage.reduce((a, u) => ({ t: a.t + u.input + u.output, c: a.c + (u.cost ?? 0) }), { t: 0, c: 0 });
 
   return (
@@ -71,11 +94,11 @@ export function Chat() {
       <aside>
         <header><Logo /><b>Chats</b><button className="icon" aria-label="New chat" title="New chat" onClick={() => open(null)}>＋</button></header>
         <nav>{me?.conversations.map((c: any) => (
-          <div key={c.id} className={`row ${c.id === id ? "on" : ""}`}><button onClick={() => open(c.id)}>{c.title}</button>
+          <div key={c.id} className={`row ${c.id === id ? "on" : ""}`}><button onClick={() => open(c.id)}>{c.title}</button>{c.new_jobs > 0 && <span className="badge">{c.new_jobs} new {c.new_jobs === 1 ? "job" : "jobs"}</span>}
             <button className="icon del" aria-label={`Delete chat: ${c.title}`} title="Delete chat" onClick={async () => { await api(`/api/conversations/${c.id}`, "DELETE").catch((e) => setError(e.message)); if (c.id === id) open(null); refresh(); }}>×</button></div>))}
           {me && !me.conversations.length && <p className="muted pad">Your chats will appear here.</p>}</nav>
         <footer>
-          {me?.resume && <p><span>Resume: {me.resume.filename}</span><button className="link" onClick={() => forget("resume")}>Delete resume</button></p>}
+          {me?.resume && <p><span>Resume: {me.resume.filename}</span><button className="link" onClick={() => forget("resume")}>Delete resume and missions</button></p>}
           {!!me?.memories.length && <details><summary>What I remember ({me.memories.length})</summary><ul>{me.memories.map((m: any) => <li key={m.id}>{m.fact}</li>)}</ul><button className="link" onClick={() => forget("memory")}>Forget all</button></details>}
           <a href="#team">Team dashboard</a>
         </footer>
@@ -85,10 +108,12 @@ export function Chat() {
           {total.t > 0 && <button className="cost" aria-expanded={cost} onClick={() => setCost(!cost)}>{total.t.toLocaleString("en-IN")} tokens · {usd(total.c)}</button>}</header>
         {cost && <Usage rows={usage} />}
         <section className="msgs" aria-live="polite">
-          {!msgs.length && !resume && <div className="hello"><h1>Ask about Alumnx, or find a job that fits</h1><p>Answers come from approved Alumnx documents, with the source shown.</p>
-            {STARTERS.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}<button onClick={() => file.current?.click()}>Upload my resume</button></div>}
-          {msgs.map((m) => <Bubble key={m.id} m={m} rate={rate} cost={usage.filter((u) => u.message_id === m.id)} />)}
-          {resume && <Resume r={resume} go={() => { setResume(null); send("My resume details are right. Find jobs that fit me."); }} fix={() => { setText("Please correct my resume details: "); box.current?.focus(); }} busy={busy} />}
+          {!msgs.length && !resume && !form && <div className="hello"><h1>Ask about Alumnx, or find a job that fits</h1><p>Answers come from approved Alumnx documents, with the source shown.</p>
+            {STARTERS.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}<button onClick={() => file.current?.click()}>Upload my resume</button><button className="mission-start" onClick={() => setForm(true)}><b>Start a Career Mission</b><small>Give a goal. A team of agents finds jobs, missing skills and a weekly plan.</small></button></div>}
+          {msgs.map((m) => { const x = m.meta?.mission && missions.find((y) => y.id === m.meta.mission); return x ? <Mission key={m.id} m={x} watch={watch} /> : <Bubble key={m.id} m={m} rate={rate} cost={usage.filter((u) => u.message_id === m.id)} />; })}
+          {missions.filter((x) => x.status !== "ready").slice(-1).map((x) => <Mission key={x.id} m={x} watch={watch} />)}
+          {resume && <Resume r={resume} go={() => { setResume(null); send("My resume details are right. Find jobs that fit me."); }} fix={() => { setText("Please correct my resume details: "); box.current?.focus(); }} busy={busy} mission={() => setForm(true)} />}
+          {form && <MissionForm hasResume={!!me?.resume && me.resume.status === "ready" || resume?.status === "ready"} reading={!!resume && !["ready", "failed"].includes(resume.status)} upload={() => file.current?.click()} start={mission} close={() => setForm(false)} />}
           {status && <div className="bubble bot typing"><i /><i /><i /> {status}</div>}
           <div ref={end} />
         </section>
@@ -120,19 +145,19 @@ function Bubble({ m, rate, cost }: { m: Msg; rate: (m: Msg, v: string) => void; 
     {!!meta.jobs?.length && <div className="jobs">{meta.jobs.map((j: any) => <Job key={j.id} j={j} />)}{meta.removed > 0 && <p className="muted">{meta.removed} job(s) hidden because they need far more experience.</p>}</div>}
   </>;
 }
-function Job({ j }: { j: any }) {
+export function Job({ j }: { j: any }) {
   return <article className="job"><h3>{j.title}</h3><p>{[j.company, j.location.split(" | ").slice(0, 3).join(", ")].filter(Boolean).join(" · ")}</p>
     {!!j.matched.length && <><b>Fits: {j.matched.length} of {j.matched.length + j.missing.length} skills found in the listing</b><ul>{j.matched.slice(0, 4).map((s: any) => <li key={s.skill}><b>{s.skill}</b> <q>{s.quote}</q></li>)}</ul></>}
     {!!j.missing.length && <p>Not in your resume: {j.missing.join(", ")}</p>}
     {!!j.notes.length && <p className="muted">{j.notes.join(". ")}.</p>}
     {j.url ? <a href={j.url} target="_blank" rel="noopener noreferrer">View job</a> : <p className="muted">The portal gave no link for this job.</p>}</article>;
 }
-function Resume({ r, go, fix, busy }: { r: any; go: () => void; fix: () => void; busy: boolean }) {
+function Resume({ r, go, fix, busy, mission }: { r: any; go: () => void; fix: () => void; busy: boolean; mission: () => void }) {
   if (r.status === "failed") return <div className="bubble bot">{r.error}</div>;
   if (r.status !== "ready") return <div className="bubble bot typing"><i /><i /><i /> {STEPS[r.status]}: {r.filename}</div>;
   const p = r.profile;
   return <div className="bubble bot"><b>Here is what I read. Is it right?</b><p>{p.skills.length ? p.skills.map((s: any) => s.skill).join(", ") : "I found no clear skills."}</p>
     <p>Experience: {p.years === null ? "not clear" : `${p.years} years`}. City: {p.location || "not found"}.</p><p className="muted">Your original file has been deleted. You can delete this text at any time from the side menu.</p>
-    <div className="actions"><button className="primary" disabled={busy} onClick={go}>Yes, find jobs</button><button onClick={fix}>Correct something</button></div></div>;
+    <div className="actions"><button className="primary" disabled={busy} onClick={go}>Yes, find jobs</button><button onClick={mission}>Start a Career Mission</button><button onClick={fix}>Correct something</button></div></div>;
 }
 const Usage = ({ rows }: { rows: any[] }) => <div className="usage"><table><thead><tr><th>Step</th><th>Model</th><th>Input</th><th>Output</th><th>Cost</th></tr></thead><tbody>{rows.map((u, i) => <tr key={i}><td>{STAGE[u.stage] ?? u.stage}</td><td>{u.model}</td><td>{u.input.toLocaleString("en-IN")}</td><td>{u.output.toLocaleString("en-IN")}</td><td>{u.unknown_price ? "Unknown price" : usd(u.cost ?? 0)}</td></tr>)}</tbody></table><small>Costs are estimates from Gemini's paid price list.</small></div>;

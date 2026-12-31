@@ -5,6 +5,7 @@ import { migrate, pool, q } from "../core/db.ts";
 import { auditVersion, testAndPublish } from "../core/improve.ts";
 import { liveVersion, seedKb } from "../core/kb.ts";
 import { llm } from "../core/llm.ts";
+import { checkWatch, dueWatches, runMission } from "../core/mission.ts";
 import { cacheRedis, closeRedis, connectCache, QUEUE, type Job } from "../core/redis.ts";
 import { processResume } from "../core/resume.ts";
 
@@ -46,11 +47,15 @@ const worker = new Worker(QUEUE, async (job) => {
   if (job.name === "mood") return mood(d);
   if (job.name === "kbtest") { await testAndPublish(d.gapId); return audit(); }
   if (job.name === "summary") return summary(d);
+  if (job.name === "mission") return runMission(d.missionId);
+  if (job.name === "watch") return checkWatch(d.missionId);
 }, { connection, concurrency: 6, lockDuration: 60_000 });
 worker.on("failed", async (job, e) => {
   console.error("job failed:", job?.name, job?.attemptsMade, e.message);
   if (job?.name === "resume" && job.attemptsMade >= (job.opts.attempts ?? 1))
     await q("UPDATE resumes SET status='failed', file=NULL, error='Something went wrong while reading this file. Please upload it again.' WHERE id=$1", [job.data.resumeId]).catch(() => {});
+  if (job?.name === "mission" && job.attemptsMade >= (job.opts.attempts ?? 1))
+    await q("UPDATE missions SET status='failed',error='Something went wrong. Please start the mission again.' WHERE id=$1 AND status<>'ready'", [job.data.missionId]).catch(() => {});
 });
 worker.on("error", (e) => console.error("worker:", e.message));
 console.log("worker ready");
@@ -64,6 +69,8 @@ async function audit() {
   catch (e: any) { await cacheRedis.del(mark).catch(() => {}); console.error("document check skipped:", e.message); }
 }
 await connectCache();
+const watchAll = async () => { for (const m of await dueWatches()) await checkWatch(m.id).catch((e) => console.error("job watch failed:", e.message)); };
+setInterval(() => void watchAll().catch((e) => console.error("job watch:", e.message)), 3600e3).unref();
 if (config.production && llm()) void (async () => {
   await audit(); // first, because saved answers should already mention known conflicts
   for (const text of COMMON) {

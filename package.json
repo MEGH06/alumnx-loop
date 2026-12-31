@@ -12,9 +12,11 @@
     "start:worker": "tsx src/worker/worker.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "eval": "tsx scripts/eval.ts"
+    "eval": "tsx scripts/eval.ts",
+    "a2a-demo": "tsx scripts/a2a-demo.ts"
   },
   "dependencies": {
+    "@a2a-js/sdk": "^1.3.0",
     "@fastify/cookie": "^11.1.6",
     "@fastify/multipart": "^10.1.10",
     "@fastify/rate-limit": "^11.3.1",

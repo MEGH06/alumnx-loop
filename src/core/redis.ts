@@ -15,7 +15,7 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
 export async function cacheSet(key: string, value: unknown, seconds: number) {
   await cacheRedis.set(key, JSON.stringify(value), "EX", seconds).catch(() => {});
 }
-export type Job = { resume: { resumeId: string }; mood: { messageId: string; conversationId: string }; kbtest: { gapId: number }; summary: { handoffId: number } };
+export type Job = { resume: { resumeId: string }; mood: { messageId: string; conversationId: string }; kbtest: { gapId: number }; summary: { handoffId: number }; mission: { missionId: string }; watch: { missionId: string } };
 export const QUEUE = "loop-work";
 let queue: Queue | undefined;
 export async function enqueue<K extends keyof Job>(name: K, data: Job[K], id: string) {
