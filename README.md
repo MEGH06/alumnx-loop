@@ -32,6 +32,22 @@ Free setup: `vercel.json` serves the web app from Vercel and forwards `/api` to 
 
 Postgres holds the main record. Redis holds the cache and the queue.
 
+## Flowcharts
+**1. The agent and its tools**
+![The agent and its tools](docs/1-agent-and-tools.png)
+
+**2. How it improves with approval**
+![Improvement loop](docs/2-improvement-loop.png)
+
+**3. Resume to jobs**
+![Resume to jobs](docs/3-resume-to-jobs.png)
+
+**4. Production design.** The free demo runs the API and worker as two processes on one server that sleeps when idle; in production they are separate, always-on services.
+![Production design](docs/4-production-design.png)
+
+**5. Career Mission and A2A**
+![Career Mission and A2A](docs/5-career-mission.png)
+
 ## How answers are checked
 - Each sentence is held until its numbers, dates, emails and links are found in the documents the agent read. If one is not found, the sentence is left out and the user is told.
 - This does not prove that every sentence is true. The question set in `data/eval.json` checks meaning.
