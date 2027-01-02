@@ -15,7 +15,7 @@ import { createCandidate, liveVersion, publish, search, seedKb } from "../src/co
 import { LlmUnavailable, Gemini, setEmbedder, setLlm, type Llm, type Turn } from "../src/core/llm.ts";
 import { couldMatch } from "../src/core/semantic.ts";
 import { cacheRedis, closeRedis, connectCache } from "../src/core/redis.ts";
-import { processResume } from "../src/core/resume.ts";
+import { buildProfile, processResume } from "../src/core/resume.ts";
 
 let app: Awaited<ReturnType<typeof buildServer>>, portal: Server;
 const portalCalls: string[] = [];
@@ -222,6 +222,14 @@ it("reads PDF and Word resumes, deletes the file, and ranks portal jobs without 
   expect(r.meta.jobs.map((j: any) => j.company)).toEqual(["Near"]); expect(r.meta.removed).toBe(1);
   expect(portalCalls.sort()).toEqual(["keyword", "resume"]);
   config.mcpUrl = "";
+});
+it("adds skills the model skipped, and never quotes contact details", async () => {
+  const text = "Asha Rao\nPune | +91 90000 00000 | asha@example.com | GitHub\nBuilt a chatbot in Python\nSkills: SQL, MCP, tool calling, Docker";
+  setLlm({ stream: async () => { throw new Error("not used"); }, json: async () => ({ skills: [{ skill: "Python", quote: "Built a chatbot in Python" }, { skill: "Git", quote: "asha@example.com | GitHub" }], years: 1, location: "Pune", roles: [], summary: "" }) } as any);
+  const p = await buildProfile(text);
+  expect(p.skills.map((s) => s.skill)).toEqual(expect.arrayContaining(["Python", "SQL", "MCP", "AI agents", "Docker"]));
+  expect(p.skills.map((s) => s.skill)).not.toContain("Git"); // only the contact line said GitHub
+  expect(JSON.stringify(p.skills)).not.toMatch(/90000|@/);
 });
 it("remembers across chats, keeps users apart, and separates human and AI mood", async () => {
   const a = await session(), b = await session();
