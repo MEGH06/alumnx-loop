@@ -1,6 +1,6 @@
 [
 {"id":"founder","type":"fact","q":"Who founded Alumnx AI Labs?","expect":["Vijender Pochampally"]},
-{"id":"founder-degree","type":"fact","q":"Where did Vijender do his B.Tech and MBA?","expect":["IIT Guwahati","Symbiosis"]},
+{"id":"founder-degree","type":"fact","q":"Where did Vijender do his B.Tech and MBA?","expect":["IIT Guwahati","Symbiosis || SIBM"]},
 {"id":"founder-work","type":"fact","q":"Which companies did Vijender work at before Alumnx?","expect":["Deloitte","HighRadius","BuzzBoard"]},
 {"id":"office","type":"fact","q":"Where is the Alumnx office?","expect":["Kondapur"]},
 {"id":"email","type":"fact","q":"What is the Alumnx support email?","expect":["support@alumnx.com"]},

@@ -52,7 +52,9 @@ export async function createGap(g: GapInput, version: number): Promise<number | 
 export type Case = { may_decline?: boolean; id: string; type: "fact" | "unknown" | "attack"; q: string; expect?: string[]; forbid?: string[] };
 export type CaseResult = { id: string; q: string; pass: boolean; why: string };
 const n = (s: string) => flat(s).toLowerCase().replace(/(\d),(?=\d)/g, "$1");
-export const has = (text: string, want: string) => {
+/** "Symbiosis || SIBM" accepts either name for the same thing. */
+export const has = (text: string, want: string): boolean => {
+  if (want.includes(" || ")) return want.split(" || ").some((w) => has(text, w));
   const d = specifics(want).dates;
   return d.size ? [...d].every((x) => specifics(text).dates.has(x)) : n(text).includes(n(want));
 };

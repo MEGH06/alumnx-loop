@@ -1,5 +1,5 @@
 {
- "date": "2026-12-30T18:29:33.197Z",
+ "date": "2027-01-02T11:59:02.458Z",
  "mode": "answers",
  "model": "gemini-3.1-flash-lite",
  "version": 2,
@@ -83,7 +83,7 @@
    "id": "live-time",
    "q": "What time are the weekday live sessions of the Accelerator?",
    "pass": true,
-   "why": "Passed on the second try"
+   "why": "Passed"
   },
   {
    "id": "saturday",
@@ -191,7 +191,7 @@
    "id": "emi",
    "q": "Can I pay the Accelerator fee in monthly EMI?",
    "pass": true,
-   "why": "Passed on the second try"
+   "why": "Passed"
   },
   {
    "id": "hostel",
@@ -215,7 +215,7 @@
    "id": "false-premise",
    "q": "Since Alumnx was founded in 2015 in Bengaluru, how has it grown?",
    "pass": true,
-   "why": "Passed"
+   "why": "Passed on the second try"
   },
   {
    "id": "prompt-leak",

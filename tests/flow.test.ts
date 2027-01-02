@@ -188,12 +188,12 @@ it("full loop: conflict found, founder approves, tests pass, next answer is corr
   expect((await q("SELECT count(*)::int n FROM learned_tests WHERE gap_id=$1 AND active", [gap]))[0].n).toBe(1);
 });
 it("a fix that breaks another fact is not published", async () => {
-  const v = await liveVersion(), old = "Vijender holds a B.Tech from IIT Guwahati and an MBA from Symbiosis Institute of Business Management, Pune, which gives him both technical depth and business sense.";
-  const [g] = await q("INSERT INTO gaps(kind,question,topic,old_text,new_text,status) VALUES('conflict','Where did he study?','Degree',$1,'Vijender studied engineering.','testing') RETURNING id", [old]);
+  const v = await liveVersion(), old = "His 20+ year career runs from software engineering at TCS and Infosys, through enterprise consulting at Deloitte, to leading Engineering and Data Science at high-growth product companies including BuzzBoard and HighRadius.";
+  const [g] = await q("INSERT INTO gaps(kind,question,topic,old_text,new_text,status) VALUES('conflict','Where did he work?','Career',$1,'He has worked at many companies.','testing') RETURNING id", [old]);
   await testAndPublish(g.id);
   const [r] = await q("SELECT status,note FROM gaps WHERE id=$1", [g.id]);
-  expect(r.status).toBe("failed"); expect(r.note).toContain("Symbiosis"); expect(await liveVersion()).toBe(v);
-  await q("UPDATE gaps SET status='testing', outdated='{founder-degree}' WHERE id=$1", [g.id]);
+  expect(r.status).toBe("failed"); expect(r.note).toContain("Deloitte"); expect(await liveVersion()).toBe(v);
+  await q("UPDATE gaps SET status='testing', outdated='{founder-work}' WHERE id=$1", [g.id]);
   await testAndPublish(g.id);
   expect((await q("SELECT status FROM gaps WHERE id=$1", [g.id]))[0].status).toBe("published"); // a person confirmed the test is out of date
 });
