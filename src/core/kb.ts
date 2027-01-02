@@ -69,15 +69,16 @@ export const synonym = (w: string) => SYNONYMS[w]?.[0] ?? w;
 
 export type Hit = Section & { rank: number; coverage: number };
 /** Rare words count more than common ones like "AI". A word that appears nowhere counts most,
- *  so a question about something we do not cover gets a low coverage score. */
+ *  so a question about something we do not cover gets a low coverage score.
+ *  MATERIALIZED makes Postgres work out the word weights once, not again for every section. */
 export async function search(query: string, version: number, limit = 5): Promise<Hit[]> {
   const words = terms(query);
   if (!words.length) return [];
   const each = words.map((w) => [w, ...(SYNONYMS[w] ?? [])].join(" | "));
   const rows = await q<Hit>(
     `WITH s AS (SELECT * FROM kb_sections WHERE version_id=$1),
-     w AS (SELECT to_tsquery('english',x) tq FROM unnest($2::text[]) x),
-     wt AS (SELECT tq, ln(1+(SELECT count(*) FROM s)::float/(1+(SELECT count(*) FROM s WHERE tsv @@ tq))) weight FROM w WHERE numnode(tq)>0),
+     w AS MATERIALIZED (SELECT to_tsquery('english',x) tq FROM unnest($2::text[]) x),
+     wt AS MATERIALIZED (SELECT tq, ln(1+(SELECT count(*) FROM s)::float/(1+(SELECT count(*) FROM s WHERE tsv @@ tq))) weight FROM w WHERE numnode(tq)>0),
      r AS (SELECT key,ord,source,title,body,
        (SELECT coalesce(sum(weight) FILTER(WHERE tsv @@ tq),0)/nullif(sum(weight),0) FROM wt) coverage,
        ts_rank_cd('{0.1,0.2,0.4,1.0}',tsv,to_tsquery('english',$3),33) density FROM s)
